@@ -1,0 +1,222 @@
+# WebSocket and SignalR, step by step
+
+Read this with the app open in two browser tabs. Each part says **what it is**, **where it is in the code**, and **what to try**.
+
+## 1. The problem
+
+With normal HTTP, the client asks and the server answers. The server cannot speak first.
+
+So how does Sara see Ali's message at once?
+
+| Way | How it works | Weak point |
+|---|---|---|
+| Polling | Ask "anything new?" every few seconds | Many empty requests, and it is late |
+| Long polling | Ask, and the server holds the request until there is news | A new request for every message |
+| Server-Sent Events (SSE) | One open HTTP response; the server keeps writing | Server to client only |
+| **WebSocket** | One open connection; both sides send at any time | You manage a long-lived connection |
+
+**Use real time when** the user must see a change within a second or so: chat, live quiz, games, notifications, dashboards.
+**Do not use it when** a normal request or a refresh is enough. Loading a list is still a normal GET.
+
+## 2. WebSocket
+
+**Code:** [RawWebSocketEndpoint.cs](../Realtime/RawWebSocketEndpoint.cs)
+
+1. **Handshake.** The client sends a normal HTTP GET with `Upgrade: websocket`. The server answers `101 Switching Protocols`.
+2. **Messages.** The same connection stays open, and both sides send text or binary messages.
+3. **Close.** One side sends a close message with a code (1000 = normal), and the other side answers.
+
+`ws://` is plain and `wss://` is encrypted, like `http` and `https`. Always use `wss` in production.
+
+A WebSocket carries only text or bytes. It has no method names, groups, users or reconnect. You would write all of that yourself.
+
+**Try:** press *Raw WebSocket echo*. In DevTools (F12) > Network > `ws`, look at Headers (the 101) and Messages.
+
+## 3. SignalR
+
+SignalR is a library on top. It gives you method calls, groups, users, reconnect and a fallback when WebSocket is blocked.
+
+| | Raw WebSocket | SignalR |
+|---|---|---|
+| You send | Text or bytes | A method call with parameters |
+| Send to a room | Write it yourself | `Clients.Group("room1")` |
+| Reconnect | Write it yourself | `withAutomaticReconnect()` |
+| If WebSocket is blocked | Fails | Falls back to SSE, then long polling |
+| Client | Any WebSocket client | Needs a SignalR client library |
+
+**How it connects:**
+
+1. `POST /hub/negotiate`: the server returns a connection id, a token, and the transports it supports.
+2. The client opens the best transport, normally WebSocket.
+3. The client and server agree on the message format (JSON here).
+
+**Try:** connect, then in DevTools > Network open `hub?name=...` > Messages. You see the real traffic:
+
+```json
+{"type":1,"target":"SendMessage","arguments":["hi"],"invocationId":"1"}
+{"type":1,"target":"MessageReceived","arguments":["Ali","hi"]}
+{"type":3,"invocationId":"1","result":null}
+{"type":6}
+```
+
+Type 1 is a call, 3 is the answer to a call, and 6 is a ping.
+
+## 4. The hub
+
+**Code:** [GameHub.cs](../Realtime/GameHub.cs)
+
+The hub is the meeting point. Its public methods are what a client can call.
+
+- **A new hub object is created for every call.** Never keep state in its fields. Shared state is in [RoomStore.cs](../Game/RoomStore.cs).
+- **Every public method is open to every connected client.** Helpers must be `private`.
+- **Always `await` your sends.** The hub object is gone after the method ends.
+
+**Typed hub:** [IGameClient.cs](../Realtime/IGameClient.cs) lists what the server can call on the client. With `Hub<IGameClient>` you write `Clients.All.Announced(text)`. A wrong name does not compile. With a plain `Hub` you write `SendAsync("Anounced", text)`, and a typing mistake fails silently.
+
+## 5. Connection and user
+
+- **Connection** = one open line. One browser tab is one connection, with its own `ConnectionId`.
+- **User** = the person. One user can have many connections (two tabs and a phone).
+- A reconnect gives a **new** `ConnectionId`. Never save it in the database as the person's identity.
+
+**Code:** `OnConnectedAsync`, `OnDisconnectedAsync`, and [NameUserIdProvider.cs](../Realtime/NameUserIdProvider.cs)
+
+`Context.Items` holds small data for one connection. Here it remembers the current room.
+
+**Try:** connect as `Sara` in two tabs, then send a private message to `Sara` from a third tab. Both tabs get it.
+
+## 6. Who receives the message?
+
+| You write | Who gets it |
+|---|---|
+| `Clients.Caller` | Only the one who called |
+| `Clients.Others` | Everybody except the caller |
+| `Clients.All` | Everybody connected |
+| `Clients.Group("room1")` | Everybody in the group |
+| `Clients.OthersInGroup("room1")` | The group, except the caller |
+| `Clients.User("Sara")` | Every connection of that user |
+| `Clients.Client(id)` | One connection |
+
+**Groups** are just names. They appear on the first join and vanish when empty. SignalR cannot tell you who is in a group, so keep your own list if you need it. A disconnected connection is removed automatically.
+
+**A group is not security.** Check on the server that the user may join.
+
+## 7. Four ways to exchange data
+
+| Direction | Example | Code |
+|---|---|---|
+| Client calls server | `connection.invoke("Guess", 50)` | `Guess` |
+| Server calls client | `Clients.Group(room).GuessMade(...)` | `Guess` |
+| Server asks client and waits | `await Clients.Client(id).ConfirmNewRound(...)` | `NewRound` |
+| Streaming, both ways | `IAsyncEnumerable<T>` | `Countdown`, `CountUploadedCharacters` |
+
+- `invoke` waits for the result or the error. `send` does not wait, so you never learn about a server error.
+- When the server waits for a client, **always set a time limit**. This app uses 10 seconds, and no answer means "no".
+- Use streaming when results come piece by piece. For one normal answer, use a return value.
+
+## 8. Sending from outside the hub
+
+This is what real projects need most: something happens in a controller, service or background job, and the clients must know.
+
+You cannot create a hub yourself. Inject `IHubContext<GameHub, IGameClient>`:
+
+- **From HTTP:** `POST /announce` in [Program.cs](../Program.cs)
+- **From a background job:** [OnlineCountService.cs](../Realtime/OnlineCountService.cs)
+
+There is no `Caller` here, because no client made a call.
+
+**The normal pattern in a real app:**
+
+1. The client sends a normal HTTP request.
+2. The server checks it and saves it in the database.
+3. **After** the save succeeds, the server pushes an event through `IHubContext`.
+
+**Try:** press *HTTP announce to all* and watch every tab.
+
+## 9. When the connection breaks
+
+**Keep-alive.** The server pings every 15 seconds. If the server hears nothing from a client for 30 seconds, it treats the client as gone. So after a lost network, `OnDisconnectedAsync` can come late. "Online" is always a best guess.
+
+**Reconnect.** `withAutomaticReconnect([0, 2000, 5000, 10000])` tries four times, then `onclose` runs. It does not retry if the very first `start()` fails.
+
+**After a reconnect you must:**
+
+1. Join your groups again, because it is a new connection. See `onreconnected` in [index.html](../wwwroot/index.html).
+2. Load what you missed. SignalR does **not** store messages for offline clients. Get the current state with a normal GET.
+
+SignalR keeps the order of messages on one connection, but it does not promise delivery. Important data belongs in the database; the push only says "something changed".
+
+**Try:** stop the server, then start it again within about 15 seconds. The page reconnects and joins the room again.
+
+*Stateful reconnect* (.NET 8 and later) keeps a small buffer so a very short break loses nothing. It does not survive a server restart, so you still need step 2.
+
+## 10. Many clients at the same moment
+
+Calls from **one** connection run one at a time by default. Calls from **different** connections run together. So shared state needs protection.
+
+`RoomStore` uses one `lock` around short work, and never sends or awaits inside it. With a database, use a transaction or a concurrency check instead.
+
+**The server decides.** The secret number never leaves the server; clients get only "Higher" or "Lower". In a quiz, never send the correct answer with the question, because anyone can read it in DevTools.
+
+## 11. Errors and filters
+
+- `HubException`: its message always reaches the client. Use it for expected problems, such as "Join a room first."
+- Any other exception: the client gets a general message, unless `EnableDetailedErrors` is on. Keep that off in production.
+- An error in a hub method does not close the connection.
+- [LoggingHubFilter.cs](../Realtime/LoggingHubFilter.cs) runs around every hub method, like middleware.
+
+## 12. Security
+
+**This demo has no login. Anyone can use any name. Do not put it online as it is.**
+
+In a real app:
+
+- [ ] Put `[Authorize]` on the hub, and take the user from `Context.User`, never from a parameter.
+- [ ] Browsers cannot send an `Authorization` header on a WebSocket. The JS client uses `accessTokenFactory`, which puts the token in the URL as `access_token`. The server reads it in the JWT `OnMessageReceived` event, only for the hub path. Keep that URL out of your logs.
+- [ ] Login is checked when connecting. An open connection can outlive its token; `CloseOnAuthenticationExpiration` closes it.
+- [ ] Check rights in **every** method: may this user join this room?
+- [ ] Limit text length and message size, and limit how often a client may call.
+- [ ] CORS does not protect WebSockets. Check the `Origin`, as `AllowedOrigins` does in `Program.cs`.
+- [ ] Show user text with `textContent`, never `innerHTML`.
+
+## 13. More than one server
+
+Groups and connections live in the memory of **one** server. With two servers, a message sent on server A does not reach clients on server B.
+
+| Need | Solution |
+|---|---|
+| One server | Nothing. Keep it simple |
+| Several servers | A Redis backplane, or Azure SignalR Service |
+| Several servers without Azure SignalR | Also sticky sessions, so a client always returns to the same server |
+
+`RoomStore` would also have to move to Redis or a database.
+
+**Making it faster, in this order:** send less often, send only to the people who need it, send small messages. After that, MessagePack (a smaller binary format) can help.
+
+## 14. Common mistakes
+
+| Mistake | Do this |
+|---|---|
+| State in hub fields | A singleton service, Redis or a database |
+| Creating the hub with `new` | Inject `IHubContext` |
+| Forgetting to rejoin groups after a reconnect | Join in `onreconnected` |
+| Calling `on(...)` after `start()` | Register handlers first |
+| Trusting a name or room from the client | Take it from the login and the server's own state |
+| Using SignalR for everything | Use HTTP for loading and saving; use SignalR for "it changed" |
+| Pushing before the database save | Save first, then push |
+
+## 15. Learn it in this order
+
+1. Run the app, open two tabs, and press every button.
+2. Read `Program.cs`, then `IGameClient.cs`, then `GameHub.cs` from top to bottom.
+3. Follow one message in DevTools: `SendMessage` goes out, `MessageReceived` comes back.
+4. Stop and start the server, and watch the reconnect.
+5. Build something yourself: a "Sara is typing..." message. You need one hub method, one line in `IGameClient`, and one `connection.on`. Which `Clients` choice fits best? (Answer: `OthersInGroup`.)
+
+## Before you start your real task
+
+- What event happened, and who must know?
+- Is the group one room, one class or one user? Who may join?
+- What does a client load after a reconnect?
+- What if the same event arrives twice, or never?
+- Will there be one server or more?

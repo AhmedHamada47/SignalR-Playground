@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SignalR Playground</title>
+<style>
+  body { font: 16px/1.5 system-ui; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
+  fieldset { margin-bottom: 1rem; border: 1px solid #bbb; border-radius: 6px; }
+  input { padding: .35rem; max-width: 10rem; } button { padding: .35rem .7rem; }
+  #log { height: 320px; overflow: auto; background: #111; color: #ddd; padding: .7rem; font: 14px/1.5 monospace; }
+  .in { color: #7ee787; } .out { color: #79c0ff; } .error { color: #ff7b72; }
+</style>
+</head>
+<body>
+<h1>SignalR Playground</h1>
+<p>Open this page in two tabs with two names. Status: <b id="status">Disconnected</b>, online: <b id="online">0</b></p>
+
+<fieldset><legend>1. Connect and join</legend>
+  <input id="name" placeholder="Your name"> <input id="room" value="room1">
+  <button id="connect">Connect</button> <button id="leave">Leave room</button> <button id="disconnect">Disconnect</button>
+</fieldset>
+<fieldset><legend>2. Chat</legend>
+  <input id="text" placeholder="Message"> <button id="send">Send to room</button>
+  <input id="to" placeholder="Player name"> <button id="private">Send privately</button>
+</fieldset>
+<fieldset><legend>3. Game: guess the number (1-100)</legend>
+  <input id="number" type="number" min="1" max="100" value="50"> <button id="guess">Guess</button>
+  <button id="round">New round</button>
+  <span id="question" hidden><b id="asker"></b> wants a new round. <button id="yes">Yes</button> <button id="no">No</button></span>
+</fieldset>
+<fieldset><legend>4. More concepts</legend>
+  <button id="countdown">Stream from server</button> <button id="upload">Stream to server</button>
+  <button id="announce">HTTP announce to all</button> <button id="raw">Raw WebSocket echo</button>
+</fieldset>
+
+<div id="log" aria-live="polite"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@10.0.0/dist/browser/signalr.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let connection;
+
+// textContent, never innerHTML: chat text comes from other people.
+function log(kind, text) {
+  const line = document.createElement("div");
+  line.className = kind;
+  line.textContent = ({ in: "<- ", out: "-> ", error: "!! " }[kind] ?? "") + text;
+  $("log").append(line);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+// invoke = call the server and wait for the answer or the error.
+async function call(method, ...args) {
+  if (!connection) return log("error", "Connect first");
+  log("out", `${method}(${args.join(", ")})`);
+  try {
+    const result = await connection.invoke(method, ...args);
+    if (result != null) log("in", `${method} returned ${result}`);
+  } catch (e) { log("error", e.message); }
+}
+
+async function connect() {
+  await connection?.stop();
+  const name = $("name").value.trim();
+  if (!name) return log("error", "Write your name first");
+
+  connection = new signalR.HubConnectionBuilder()
+    .withUrl("/hub?name=" + encodeURIComponent(name))
+    .withAutomaticReconnect([0, 2000, 5000, 10000]) // then it gives up and calls onclose
+    .build();
+
+  // Register every handler BEFORE start(), or early messages are lost.
+  connection.on("MessageReceived", (from, text) => log("in", `${from}: ${text}`));
+  connection.on("PrivateMessageReceived", (from, text) => log("in", `[private] ${from}: ${text}`));
+  connection.on("PlayerJoined", name => log("in", `${name} joined`));
+  connection.on("PlayerLeft", name => log("in", `${name} left`));
+  connection.on("GuessMade", (name, number, result) => log("in", `${name} guessed ${number}: ${result}`));
+  connection.on("RoundStarted", by => log("in", `New round, started by ${by}`));
+  connection.on("Announced", text => log("in", `[announcement] ${text}`));
+  connection.on("OnlineCountChanged", count => $("online").textContent = count);
+  connection.on("ConfirmNewRound", askConfirm); // this one RETURNS a value to the server
+
+  connection.onreconnecting(() => $("status").textContent = "Reconnecting...");
+  connection.onclose(() => $("status").textContent = "Disconnected");
+  connection.onreconnected(async () => {
+    // A reconnect is a NEW connection id, and groups belong to the old one. So join again.
+    $("status").textContent = "Connected";
+    await call("JoinRoom", $("room").value);
+  });
+
+  try {
+    await connection.start();
+    $("status").textContent = "Connected";
+    await call("JoinRoom", $("room").value);
+  } catch (e) { log("error", e.message); }
+}
+
+function askConfirm(askedBy) {
+  $("asker").textContent = askedBy;
+  $("question").hidden = false;
+  return new Promise(resolve => {
+    const answer = value => { clearTimeout(timer); $("question").hidden = true; resolve(value); };
+    const timer = setTimeout(() => answer(false), 9000);
+    $("yes").onclick = () => answer(true);
+    $("no").onclick = () => answer(false);
+  });
+}
+
+$("connect").onclick = connect;
+$("disconnect").onclick = () => connection?.stop();
+$("leave").onclick = () => call("LeaveRoom");
+$("send").onclick = () => call("SendMessage", $("text").value);
+$("private").onclick = () => call("SendPrivate", $("to").value, $("text").value);
+$("guess").onclick = () => call("Guess", Number($("number").value));
+$("round").onclick = () => call("NewRound");
+
+$("countdown").onclick = () => {
+  if (!connection) return log("error", "Connect first");
+  connection.stream("Countdown", 5).subscribe({
+    next: n => log("in", `countdown ${n}`),
+    complete: () => log("in", "countdown finished"),
+    error: e => log("error", e.message)
+  });
+};
+
+$("upload").onclick = async () => {
+  if (!connection) return log("error", "Connect first");
+  const subject = new signalR.Subject();
+  const total = connection.invoke("CountUploadedCharacters", subject);
+  for (const piece of ["one", "two", "three"]) { log("out", `piece "${piece}"`); subject.next(piece); }
+  subject.complete();
+  try { log("in", `server counted ${await total} characters`); } catch (e) { log("error", e.message); }
+};
+
+$("announce").onclick = async () => {
+  const response = await fetch("/announce", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: "Hello from a normal HTTP request" })
+  });
+  log("out", `POST /announce: ${response.status}`);
+};
+
+$("raw").onclick = () => {
+  const socket = new WebSocket(`ws://${location.host}/ws`);
+  socket.onopen = () => { log("out", "raw: hello"); socket.send("hello"); };
+  socket.onmessage = e => { log("in", `raw echo: ${e.data}`); socket.close(); };
+  socket.onclose = e => log("", `raw socket closed, code ${e.code}`);
+  socket.onerror = () => log("error", "raw socket failed");
+};
+</script>
+</body>
+</html>
