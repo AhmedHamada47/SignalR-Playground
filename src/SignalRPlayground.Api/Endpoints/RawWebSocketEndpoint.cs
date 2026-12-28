@@ -1,6 +1,6 @@
 using System.Net.WebSockets;
 
-namespace SignalRPlayground.Realtime;
+namespace SignalRPlayground.Api.Endpoints;
 
 /// <summary>
 /// An echo server on a plain WebSocket: what SignalR does for you underneath.

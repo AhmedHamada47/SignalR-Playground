@@ -1,6 +1,6 @@
-using SignalRPlayground.Game;
+using SignalRPlayground.Domain;
 
-namespace SignalRPlayground.Realtime;
+namespace SignalRPlayground.Api.Realtime;
 
 /// <summary>
 /// Everything the SERVER can call on the CLIENT. The method name is the event name in JavaScript:

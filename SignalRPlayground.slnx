@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="src/SignalRPlayground.Api/SignalRPlayground.Api.csproj" />
+  <Project Path="src/SignalRPlayground.Application/SignalRPlayground.Application.csproj" />
+  <Project Path="src/SignalRPlayground.Domain/SignalRPlayground.Domain.csproj" />
+  <Project Path="src/SignalRPlayground.Infrastructure/SignalRPlayground.Infrastructure.csproj" />
+</Solution>

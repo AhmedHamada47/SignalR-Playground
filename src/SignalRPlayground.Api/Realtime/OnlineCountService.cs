@@ -1,10 +1,9 @@
-using Microsoft.AspNetCore.SignalR;
-using SignalRPlayground.Game;
+using SignalRPlayground.Application.Abstractions;
 
-namespace SignalRPlayground.Realtime;
+namespace SignalRPlayground.Api.Realtime;
 
 /// <summary>A background job that pushes to clients. Nobody asked; the server speaks first.</summary>
-public class OnlineCountService(IHubContext<GameHub, IGameClient> hub, RoomStore rooms) : BackgroundService
+public class OnlineCountService(IGameNotifier notifier, IOnlineTracker online) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -13,12 +12,12 @@ public class OnlineCountService(IHubContext<GameHub, IGameClient> hub, RoomStore
 
         while (await timer.WaitForNextTickAsync(stoppingToken))
         {
-            var count = rooms.OnlineCount;
+            var count = online.Count;
             if (count == lastCount)
                 continue; // send only when something changed
 
             lastCount = count;
-            await hub.Clients.All.OnlineCountChanged(count);
+            await notifier.OnlineCountChangedAsync(count);
         }
     }
 }

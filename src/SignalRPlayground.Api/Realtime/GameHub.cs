@@ -1,17 +1,19 @@
 using System.Runtime.CompilerServices;
 using Microsoft.AspNetCore.SignalR;
-using SignalRPlayground.Game;
+using SignalRPlayground.Application;
+using SignalRPlayground.Application.Abstractions;
+using SignalRPlayground.Domain;
 
-namespace SignalRPlayground.Realtime;
+namespace SignalRPlayground.Api.Realtime;
 
 /// <summary>
 /// Everything the CLIENT can call on the SERVER. Every public method is callable by any connected client.
+/// The hub stays thin: it asks GameService, then decides who is told.
 /// A NEW hub object is created for every call, so never keep state in its fields.
 /// </summary>
-public class GameHub(RoomStore rooms) : Hub<IGameClient>
+public class GameHub(GameService game, IOnlineTracker online) : Hub<IGameClient>
 {
     private const string RoomKey = "room";
-    private const int MaxTextLength = 500;
 
     private string PlayerName => Context.UserIdentifier!;
 
@@ -25,8 +27,8 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
             return;
         }
 
-        rooms.Connected(Context.ConnectionId);
-        await Clients.Caller.OnlineCountChanged(rooms.OnlineCount); // the background job only sends CHANGES
+        online.Add(Context.ConnectionId);
+        await Clients.Caller.OnlineCountChanged(online.Count); // the background job only sends CHANGES
         await base.OnConnectedAsync();
     }
 
@@ -35,7 +37,7 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
         await LeaveCurrentRoom();
-        rooms.Disconnected(Context.ConnectionId);
+        online.Remove(Context.ConnectionId);
         await base.OnDisconnectedAsync(exception);
     }
 
@@ -43,12 +45,10 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
 
     public async Task JoinRoom(string room)
     {
-        if (string.IsNullOrWhiteSpace(room) || room.Length > 50)
-            throw new HubException("Room name must be 1-50 characters.");
-
+        GameService.CheckRoomName(room); // before leaving the old room
         await LeaveCurrentRoom();
 
-        rooms.Join(room, Context.ConnectionId);
+        game.Join(room, Context.ConnectionId);
         Context.Items[RoomKey] = room; // Items lives as long as this connection
         await Groups.AddToGroupAsync(Context.ConnectionId, room);
 
@@ -60,11 +60,11 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
     // ---------- 3. Chat: choosing who receives ----------
 
     public Task SendMessage(string text) =>
-        Clients.Group(CurrentRoom()).MessageReceived(PlayerName, Clean(text));
+        Clients.Group(CurrentRoom()).MessageReceived(PlayerName, MessageText.Clean(text));
 
     // Reaches EVERY tab and device this user has open, not just one connection.
     public Task SendPrivate(string toPlayer, string text) =>
-        Clients.User(toPlayer).PrivateMessageReceived(PlayerName, Clean(text));
+        Clients.User(toPlayer).PrivateMessageReceived(PlayerName, MessageText.Clean(text));
 
     // ---------- 4. Game: the server decides, then tells everybody ----------
 
@@ -72,7 +72,7 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
     public async Task<GuessResult> Guess(int number)
     {
         var room = CurrentRoom();
-        var result = rooms.Guess(room, number);
+        var result = game.Guess(room, Context.ConnectionId, number);
 
         await Clients.Group(room).GuessMade(PlayerName, number, result);
         return result;
@@ -83,12 +83,15 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
     public async Task<bool> NewRound()
     {
         var room = CurrentRoom();
-        var opponent = rooms.FindOpponent(room, Context.ConnectionId);
+        var opponent = game.FindOpponent(room, Context.ConnectionId);
 
         if (opponent is not null && !await OpponentAgrees(opponent))
             return false;
 
-        rooms.StartRound(room);
+        // While we waited, this player may have left: other calls can run during a client result.
+        if (!game.TryStartRound(room, Context.ConnectionId))
+            return false;
+
         await Clients.Group(room).RoundStarted(PlayerName);
         return true;
     }
@@ -140,20 +143,14 @@ public class GameHub(RoomStore rooms) : Hub<IGameClient>
         if (!Context.Items.Remove(RoomKey, out var value) || value is not string room)
             return;
 
-        rooms.Leave(room, Context.ConnectionId);
+        game.Leave(room, Context.ConnectionId);
         await Groups.RemoveFromGroupAsync(Context.ConnectionId, room);
         await Clients.Group(room).PlayerLeft(PlayerName);
     }
 
     // The room comes from the server's memory, not from the client, so nobody can post to a room they never joined.
-    // HubException is the only exception whose message is always sent to the client.
     private string CurrentRoom() =>
         Context.Items.TryGetValue(RoomKey, out var room) && room is string name
             ? name
-            : throw new HubException("Join a room first.");
-
-    private static string Clean(string text) =>
-        string.IsNullOrWhiteSpace(text) || text.Length > MaxTextLength
-            ? throw new HubException($"Text must be 1-{MaxTextLength} characters.")
-            : text.Trim();
+            : throw new GameRuleException("Join a room first.");
 }

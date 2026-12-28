@@ -20,7 +20,7 @@ So how does Sara see Ali's message at once?
 
 ## 2. WebSocket
 
-**Code:** [RawWebSocketEndpoint.cs](../Realtime/RawWebSocketEndpoint.cs)
+**Code:** [RawWebSocketEndpoint.cs](../src/SignalRPlayground.Api/Endpoints/RawWebSocketEndpoint.cs)
 
 1. **Handshake.** The client sends a normal HTTP GET with `Upgrade: websocket`. The server answers `101 Switching Protocols`.
 2. **Messages.** The same connection stays open, and both sides send text or binary messages.
@@ -63,15 +63,15 @@ Type 1 is a call, 3 is the answer to a call, and 6 is a ping.
 
 ## 4. The hub
 
-**Code:** [GameHub.cs](../Realtime/GameHub.cs)
+**Code:** [GameHub.cs](../src/SignalRPlayground.Api/Realtime/GameHub.cs)
 
 The hub is the meeting point. Its public methods are what a client can call.
 
-- **A new hub object is created for every call.** Never keep state in its fields. Shared state is in [RoomStore.cs](../Game/RoomStore.cs).
+- **A new hub object is created for every call.** Never keep state in its fields. Shared state is in [InMemoryRoomStore.cs](../src/SignalRPlayground.Infrastructure/InMemoryRoomStore.cs).
 - **Every public method is open to every connected client.** Helpers must be `private`.
 - **Always `await` your sends.** The hub object is gone after the method ends.
 
-**Typed hub:** [IGameClient.cs](../Realtime/IGameClient.cs) lists what the server can call on the client. With `Hub<IGameClient>` you write `Clients.All.Announced(text)`. A wrong name does not compile. With a plain `Hub` you write `SendAsync("Anounced", text)`, and a typing mistake fails silently.
+**Typed hub:** [IGameClient.cs](../src/SignalRPlayground.Api/Realtime/IGameClient.cs) lists what the server can call on the client. With `Hub<IGameClient>` you write `Clients.All.Announced(text)`. A wrong name does not compile. With a plain `Hub` you write `SendAsync("Anounced", text)`, and a typing mistake fails silently.
 
 ## 5. Connection and user
 
@@ -79,7 +79,7 @@ The hub is the meeting point. Its public methods are what a client can call.
 - **User** = the person. One user can have many connections (two tabs and a phone).
 - A reconnect gives a **new** `ConnectionId`. Never save it in the database as the person's identity.
 
-**Code:** `OnConnectedAsync`, `OnDisconnectedAsync`, and [NameUserIdProvider.cs](../Realtime/NameUserIdProvider.cs)
+**Code:** `OnConnectedAsync`, `OnDisconnectedAsync`, and [NameUserIdProvider.cs](../src/SignalRPlayground.Api/Realtime/NameUserIdProvider.cs)
 
 `Context.Items` holds small data for one connection. Here it remembers the current room.
 
@@ -120,8 +120,11 @@ This is what real projects need most: something happens in a controller, service
 
 You cannot create a hub yourself. Inject `IHubContext<GameHub, IGameClient>`:
 
-- **From HTTP:** `POST /announce` in [Program.cs](../Program.cs)
-- **From a background job:** [OnlineCountService.cs](../Realtime/OnlineCountService.cs)
+- **The one place that uses it:** [SignalRGameNotifier.cs](../src/SignalRPlayground.Api/Realtime/SignalRGameNotifier.cs)
+- **From HTTP:** `POST /announce`, through [AnnouncementService.cs](../src/SignalRPlayground.Application/AnnouncementService.cs)
+- **From a background job:** [OnlineCountService.cs](../src/SignalRPlayground.Api/Realtime/OnlineCountService.cs)
+
+The other two only know the interface `IGameNotifier`, not SignalR. That makes them easy to test and to reuse.
 
 There is no `Caller` here, because no client made a call.
 
@@ -129,19 +132,19 @@ There is no `Caller` here, because no client made a call.
 
 1. The client sends a normal HTTP request.
 2. The server checks it and saves it in the database.
-3. **After** the save succeeds, the server pushes an event through `IHubContext`.
+3. **After** the save succeeds, the server pushes an event through your notifier interface.
 
 **Try:** press *HTTP announce to all* and watch every tab.
 
 ## 9. When the connection breaks
 
-**Keep-alive.** The server pings every 15 seconds. If the server hears nothing from a client for 30 seconds, it treats the client as gone. So after a lost network, `OnDisconnectedAsync` can come late. "Online" is always a best guess.
+**Keep-alive.** The server pings every 15 seconds. If the server hears nothing from a client for 30 seconds, it treats the client as gone. (The 30 seconds start at the client's first ping. SignalR clients ping by themselves; a hand-written client must do it too.) So after a lost network, `OnDisconnectedAsync` can come late. "Online" is always a best guess.
 
 **Reconnect.** `withAutomaticReconnect([0, 2000, 5000, 10000])` tries four times, then `onclose` runs. It does not retry if the very first `start()` fails.
 
 **After a reconnect you must:**
 
-1. Join your groups again, because it is a new connection. See `onreconnected` in [index.html](../wwwroot/index.html).
+1. Join your groups again, because it is a new connection. See `onreconnected` in [index.html](../src/SignalRPlayground.Api/wwwroot/index.html).
 2. Load what you missed. SignalR does **not** store messages for offline clients. Get the current state with a normal GET.
 
 SignalR keeps the order of messages on one connection, but it does not promise delivery. Important data belongs in the database; the push only says "something changed".
@@ -154,7 +157,9 @@ SignalR keeps the order of messages on one connection, but it does not promise d
 
 Calls from **one** connection run one at a time by default. Calls from **different** connections run together. So shared state needs protection.
 
-`RoomStore` uses one `lock` around short work, and never sends or awaits inside it. With a database, use a transaction or a concurrency check instead.
+**Exception:** while a hub method waits for a client's answer (a client result), other calls from the same connection can run. So check again after the wait. In `NewRound`, the player may have left the room in the meantime, and `TryStartRound` checks that.
+
+`InMemoryRoomStore` uses one `lock` around short work, and never sends or awaits inside it. With a database, use a transaction or a concurrency check instead.
 
 **The server decides.** The secret number never leaves the server; clients get only "Higher" or "Lower". In a quiz, never send the correct answer with the question, because anyone can read it in DevTools.
 
@@ -162,8 +167,9 @@ Calls from **one** connection run one at a time by default. Calls from **differe
 
 - `HubException`: its message always reaches the client. Use it for expected problems, such as "Join a room first."
 - Any other exception: the client gets a general message, unless `EnableDetailedErrors` is on. Keep that off in production.
-- An error in a hub method does not close the connection.
-- [LoggingHubFilter.cs](../Realtime/LoggingHubFilter.cs) runs around every hub method, like middleware.
+- An error in a hub method does not close the connection. A message over the size limit (32 KB here) **does** close it.
+- [LoggingHubFilter.cs](../src/SignalRPlayground.Api/Realtime/LoggingHubFilter.cs) runs around every hub method, like middleware.
+- [GameRuleFilter.cs](../src/SignalRPlayground.Api/Realtime/GameRuleFilter.cs) turns our own `GameRuleException` into a `HubException`, so the inner layers do not need SignalR.
 
 ## 12. Security
 
@@ -189,7 +195,7 @@ Groups and connections live in the memory of **one** server. With two servers, a
 | Several servers | A Redis backplane, or Azure SignalR Service |
 | Several servers without Azure SignalR | Also sticky sessions, so a client always returns to the same server |
 
-`RoomStore` would also have to move to Redis or a database.
+`InMemoryRoomStore` would also have to move to Redis or a database.
 
 **Making it faster, in this order:** send less often, send only to the people who need it, send small messages. After that, MessagePack (a smaller binary format) can help.
 
@@ -205,10 +211,29 @@ Groups and connections live in the memory of **one** server. With two servers, a
 | Using SignalR for everything | Use HTTP for loading and saving; use SignalR for "it changed" |
 | Pushing before the database save | Save first, then push |
 
-## 15. Learn it in this order
+## 15. Where the code lives (Clean Architecture)
+
+| Project | What is inside | It may use |
+|---|---|---|
+| `Domain` | The game rules: `Room`, `GuessResult` | Nothing |
+| `Application` | What the app can do (`GameService`, `AnnouncementService`) and the interfaces it needs | Domain |
+| `Infrastructure` | How data is stored: rooms and connections in memory | Application |
+| `Api` | SignalR, HTTP, the test page and the setup | Application, Infrastructure |
+
+**The one rule:** inner layers never know the outer ones. `Domain` and `Application` have no SignalR in them.
+
+**Follow one guess:** `GameHub.Guess` > `GameService.Guess` > `InMemoryRoomStore.Guess` > `Room.Guess`, and then the hub tells the room.
+
+**What you gain:** to keep rooms in Redis, write a new `IRoomStore` and change one line in `Program.cs`. The hub and the rules stay the same.
+
+**Keep the hub thin.** A hub is like a controller: it receives the call, asks a service, and chooses who gets the news.
+
+For an app this small, four projects are more than you need. They are here to show the structure of a bigger one.
+
+## 16. Learn it in this order
 
 1. Run the app, open two tabs, and press every button.
-2. Read `Program.cs`, then `IGameClient.cs`, then `GameHub.cs` from top to bottom.
+2. Read `Program.cs`, then `IGameClient.cs`, then `GameHub.cs` from top to bottom. After that, `GameService.cs` and `Room.cs`.
 3. Follow one message in DevTools: `SendMessage` goes out, `MessageReceived` comes back.
 4. Stop and start the server, and watch the reconnect.
 5. Build something yourself: a "Sara is typing..." message. You need one hub method, one line in `IGameClient`, and one `connection.on`. Which `Clients` choice fits best? (Answer: `OthersInGroup`.)

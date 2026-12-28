@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Microsoft.AspNetCore.SignalR;
 
-namespace SignalRPlayground.Realtime;
+namespace SignalRPlayground.Api.Realtime;
 
 /// <summary>Like middleware, but around each hub method. Good for logging, timing and validation.</summary>
 public class LoggingHubFilter(ILogger<LoggingHubFilter> logger) : IHubFilter

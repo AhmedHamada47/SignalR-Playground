@@ -1,6 +1,6 @@
 using Microsoft.AspNetCore.SignalR;
 
-namespace SignalRPlayground.Realtime;
+namespace SignalRPlayground.Api.Realtime;
 
 /// <summary>
 /// Tells SignalR which USER a connection belongs to. Clients.User("Sara") uses this value.
