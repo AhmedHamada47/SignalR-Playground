@@ -1,4 +1,5 @@
 using System.Runtime.CompilerServices;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using SignalRPlayground.Application;
 using SignalRPlayground.Application.Abstractions;
@@ -7,26 +8,22 @@ using SignalRPlayground.Domain;
 namespace SignalRPlayground.Api.Realtime;
 
 /// <summary>
-/// Everything the CLIENT can call on the SERVER. Every public method is callable by any connected client.
+/// Everything the CLIENT can call on the SERVER. Every public method is callable by any logged-in client.
 /// The hub stays thin: it asks GameService, then decides who is told.
 /// A NEW hub object is created for every call, so never keep state in its fields.
 /// </summary>
-public class GameHub(GameService game, IOnlineTracker online) : Hub<IGameClient>
+[Authorize] // no valid token = no connection
+public class GameHub(GameService game, ChatService chat, IOnlineTracker online) : Hub<IGameClient>
 {
     private const string RoomKey = "room";
 
+    // From the token, never from a parameter, so nobody can pretend to be someone else.
     private string PlayerName => Context.UserIdentifier!;
 
     // ---------- 1. Lifecycle ----------
 
     public override async Task OnConnectedAsync()
     {
-        if (string.IsNullOrWhiteSpace(Context.UserIdentifier))
-        {
-            Context.Abort(); // no name = no connection
-            return;
-        }
-
         online.Add(Context.ConnectionId);
         await Clients.Caller.OnlineCountChanged(online.Count); // the background job only sends CHANGES
         await base.OnConnectedAsync();
@@ -45,7 +42,7 @@ public class GameHub(GameService game, IOnlineTracker online) : Hub<IGameClient>
 
     public async Task JoinRoom(string room)
     {
-        GameService.CheckRoomName(room); // before leaving the old room
+        game.CheckAccess(PlayerName, room); // a group is not security, so check first
         await LeaveCurrentRoom();
 
         game.Join(room, Context.ConnectionId);
@@ -59,10 +56,15 @@ public class GameHub(GameService game, IOnlineTracker online) : Hub<IGameClient>
 
     // ---------- 3. Chat: choosing who receives ----------
 
-    public Task SendMessage(string text) =>
-        Clients.Group(CurrentRoom()).MessageReceived(PlayerName, MessageText.Clean(text));
+    public async Task SendMessage(string text)
+    {
+        var room = CurrentRoom();
+        var message = await chat.SaveAsync(room, PlayerName, text); // 1. save
+        await Clients.Group(room).MessageReceived(message);         // 2. then push
+    }
 
     // Reaches EVERY tab and device this user has open, not just one connection.
+    // Not saved: if the other person is offline, the message is lost.
     public Task SendPrivate(string toPlayer, string text) =>
         Clients.User(toPlayer).PrivateMessageReceived(PlayerName, MessageText.Clean(text));
 

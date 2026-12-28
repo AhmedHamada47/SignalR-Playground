@@ -14,10 +14,11 @@
 </head>
 <body>
 <h1>SignalR Playground</h1>
-<p>Open this page in two tabs with two names. Status: <b id="status">Disconnected</b>, online: <b id="online">0</b></p>
+<p>Open this page in two tabs. Log in as Ali, Sara or Omar; the demo passwords are in <code>appsettings.Development.json</code>. Omar may only use room2. Status: <b id="status">Disconnected</b>, online: <b id="online">0</b></p>
 
-<fieldset><legend>1. Connect and join</legend>
-  <input id="name" placeholder="Your name"> <input id="room" value="room1">
+<fieldset><legend>1. Log in and join</legend>
+  <input id="name" placeholder="Your name" aria-label="Your name"> <input id="password" type="password" placeholder="Password" aria-label="Password">
+  <input id="room" value="room1" aria-label="Room">
   <button id="connect">Connect</button> <button id="leave">Leave room</button> <button id="disconnect">Disconnect</button>
 </fieldset>
 <fieldset><legend>2. Chat</legend>
@@ -39,7 +40,8 @@
 <script src="https://cdn.jsdelivr.net/npm/@microsoft/signalr@10.0.0/dist/browser/signalr.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-let connection;
+let connection, token, historyRoom, lastId;
+const shown = new Set(); // ids on screen, so a message that arrives twice is shown once
 
 // textContent, never innerHTML: chat text comes from other people.
 function log(kind, text) {
@@ -60,18 +62,54 @@ async function call(method, ...args) {
   } catch (e) { log("error", e.message); }
 }
 
+function showMessage(m) {
+  if (m.room !== historyRoom || shown.has(m.id)) return;
+  shown.add(m.id);
+  lastId = Math.max(lastId ?? 0, m.id);
+  log("in", `${m.from}: ${m.text}`);
+}
+
+// Join FIRST, then load. The other way round, a message sent in between would be lost.
+async function joinAndCatchUp() {
+  const room = $("room").value;
+  if (room !== historyRoom) { historyRoom = room; lastId = undefined; shown.clear(); }
+  let after = lastId; // read it before joining: new messages will change it
+  log("out", `JoinRoom(${room})`);
+  try {
+    await connection.invoke("JoinRoom", room);
+    while (true) {
+      const url = `/rooms/${encodeURIComponent(room)}/messages` + (after === undefined ? "" : `?after=${after}`);
+      const response = await fetch(url, { headers: { Authorization: "Bearer " + token } });
+      if (!response.ok) throw new Error(`Loading messages failed: ${response.status}`);
+      const page = await response.json();
+      page.forEach(showMessage);
+      if (after === undefined || page.length === 0) break; // first visit: only the newest page
+      after = page.at(-1).id;                              // reconnect: until nothing is left
+    }
+  } catch (e) { log("error", e.message); }
+}
+
+async function login() {
+  const response = await fetch("/login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name: $("name").value.trim(), password: $("password").value })
+  });
+  if (!response.ok) throw new Error("Wrong name or password");
+  token = (await response.json()).accessToken; // only in memory: closing the tab logs you out
+}
+
 async function connect() {
   await connection?.stop();
-  const name = $("name").value.trim();
-  if (!name) return log("error", "Write your name first");
+  try { await login(); } catch (e) { return log("error", e.message); }
 
   connection = new signalR.HubConnectionBuilder()
-    .withUrl("/hub?name=" + encodeURIComponent(name))
+    .withUrl("/hub", { accessTokenFactory: () => token })
     .withAutomaticReconnect([0, 2000, 5000, 10000]) // then it gives up and calls onclose
     .build();
 
   // Register every handler BEFORE start(), or early messages are lost.
-  connection.on("MessageReceived", (from, text) => log("in", `${from}: ${text}`));
+  connection.on("MessageReceived", showMessage);
   connection.on("PrivateMessageReceived", (from, text) => log("in", `[private] ${from}: ${text}`));
   connection.on("PlayerJoined", name => log("in", `${name} joined`));
   connection.on("PlayerLeft", name => log("in", `${name} left`));
@@ -86,13 +124,13 @@ async function connect() {
   connection.onreconnected(async () => {
     // A reconnect is a NEW connection id, and groups belong to the old one. So join again.
     $("status").textContent = "Connected";
-    await call("JoinRoom", $("room").value);
+    await joinAndCatchUp();
   });
 
   try {
     await connection.start();
     $("status").textContent = "Connected";
-    await call("JoinRoom", $("room").value);
+    await joinAndCatchUp();
   } catch (e) { log("error", e.message); }
 }
 
@@ -136,7 +174,7 @@ $("upload").onclick = async () => {
 $("announce").onclick = async () => {
   const response = await fetch("/announce", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
     body: JSON.stringify({ text: "Hello from a normal HTTP request" })
   });
   log("out", `POST /announce: ${response.status}`);

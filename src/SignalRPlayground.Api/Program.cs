@@ -1,5 +1,6 @@
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.SignalR;
+using SignalRPlayground.Api;
 using SignalRPlayground.Api.Endpoints;
 using SignalRPlayground.Api.Realtime;
 using SignalRPlayground.Application;
@@ -22,17 +23,22 @@ builder.Services
     .AddJsonProtocol(options => // send "Higher", not 0
         options.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
 
-builder.Services.AddSingleton<IUserIdProvider, NameUserIdProvider>();
 builder.Services.AddSingleton<IGameNotifier, SignalRGameNotifier>();
 builder.Services.AddHostedService<OnlineCountService>();
+
+// ---------- Login ----------
+builder.Services.AddTokenLogin();
 
 // ---------- Application and Infrastructure ----------
 builder.Services.AddScoped<GameService>();
 builder.Services.AddScoped<AnnouncementService>();
-builder.Services.AddSingleton<IRoomStore, InMemoryRoomStore>(); // hubs are short-lived, so state lives here
-builder.Services.AddSingleton<IOnlineTracker, InMemoryOnlineTracker>();
+builder.Services.AddScoped<ChatService>();
+builder.Services.AddInfrastructure(
+    builder.Configuration.GetConnectionString("Chat")!,
+    builder.Configuration.GetSection("DemoUsers").Get<DemoUser[]>() ?? []); // no demo users outside Development
 
 var app = builder.Build();
+await app.Services.CreateDatabaseAsync();
 
 app.UseDefaultFiles();
 app.UseStaticFiles();
@@ -42,8 +48,14 @@ var webSocketOptions = new WebSocketOptions();
 webSocketOptions.AllowedOrigins.Add("http://localhost:5080");
 app.UseWebSockets(webSocketOptions);
 
-app.Map("/ws", RawWebSocketEndpoint.HandleAsync);            // 1) raw WebSocket, to compare
-app.MapHub<GameHub>("/hub");                                 // 2) the SignalR hub
-app.MapPost("/announce", AnnouncementEndpoint.HandleAsync);  // 3) normal HTTP that pushes to clients
+app.UseAuthentication(); // who are you?
+app.UseAuthorization();  // may you do this?
+
+app.Map("/ws", RawWebSocketEndpoint.HandleAsync); // raw WebSocket, to compare
+app.MapPost("/login", LoginEndpoint.Handle);
+app.MapHub<GameHub>(HubTokenSetup.HubPath, options =>
+    options.CloseOnAuthenticationExpiration = true); // login is only checked on connect, so close when the token ends
+app.MapGet("/rooms/{room}/messages", MessagesEndpoint.HandleAsync).RequireAuthorization(); // load the past
+app.MapPost("/announce", AnnouncementEndpoint.HandleAsync).RequireAuthorization();         // HTTP that pushes
 
 app.Run();

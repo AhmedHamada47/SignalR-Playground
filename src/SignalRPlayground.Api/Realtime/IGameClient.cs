@@ -8,7 +8,7 @@ namespace SignalRPlayground.Api.Realtime;
 /// </summary>
 public interface IGameClient
 {
-    Task MessageReceived(string from, string text);
+    Task MessageReceived(ChatMessage message);
     Task PrivateMessageReceived(string from, string text);
     Task PlayerJoined(string name);
     Task PlayerLeft(string name);

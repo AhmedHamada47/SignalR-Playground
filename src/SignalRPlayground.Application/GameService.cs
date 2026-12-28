@@ -4,21 +4,15 @@ using SignalRPlayground.Domain;
 namespace SignalRPlayground.Application;
 
 /// <summary>What a player can do in a room.</summary>
-public class GameService(IRoomStore rooms)
+public class GameService(IRoomStore rooms, IUserDirectory users)
 {
-    private const int MaxRoomNameLength = 50;
-
-    public static void CheckRoomName(string room)
+    public void CheckAccess(string userName, string room)
     {
-        if (string.IsNullOrWhiteSpace(room) || room.Length > MaxRoomNameLength)
-            throw new GameRuleException($"Room name must be 1-{MaxRoomNameLength} characters.");
+        if (!users.CanUseRoom(userName, room))
+            throw new AccessDeniedException();
     }
 
-    public void Join(string room, string memberId)
-    {
-        CheckRoomName(room);
-        rooms.Join(room, memberId);
-    }
+    public void Join(string room, string memberId) => rooms.Join(room, memberId);
 
     public void Leave(string room, string memberId) => rooms.Leave(room, memberId);
 

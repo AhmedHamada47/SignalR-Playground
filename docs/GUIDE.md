@@ -79,11 +79,13 @@ The hub is the meeting point. Its public methods are what a client can call.
 - **User** = the person. One user can have many connections (two tabs and a phone).
 - A reconnect gives a **new** `ConnectionId`. Never save it in the database as the person's identity.
 
-**Code:** `OnConnectedAsync`, `OnDisconnectedAsync`, and [NameUserIdProvider.cs](../src/SignalRPlayground.Api/Realtime/NameUserIdProvider.cs)
+**Code:** `OnConnectedAsync` and `OnDisconnectedAsync` in `GameHub.cs`
+
+SignalR takes the user from the `NameIdentifier` claim in the login token. You read it with `Context.UserIdentifier`.
 
 `Context.Items` holds small data for one connection. Here it remembers the current room.
 
-**Try:** connect as `Sara` in two tabs, then send a private message to `Sara` from a third tab. Both tabs get it.
+**Try:** log in as `Sara` in two tabs, then send a private message to `Sara` from a third tab as `Ali`. Both tabs get it.
 
 ## 6. Who receives the message?
 
@@ -145,11 +147,22 @@ There is no `Caller` here, because no client made a call.
 **After a reconnect you must:**
 
 1. Join your groups again, because it is a new connection. See `onreconnected` in [index.html](../src/SignalRPlayground.Api/wwwroot/index.html).
-2. Load what you missed. SignalR does **not** store messages for offline clients. Get the current state with a normal GET.
+2. Load what you missed. SignalR does **not** store messages for offline clients.
+
+**How this app loads missed messages:**
+
+1. `SendMessage` saves to the database **first**, then pushes. Every message gets an `Id` that always grows.
+2. The page remembers the last `Id` it showed.
+3. After a reconnect it joins the room, then calls `GET /rooms/room1/messages?after=42`, until nothing is left.
+4. **Join first, then load.** The other way round, a message sent in between is lost. Now a message can arrive twice, so the page skips an `Id` it already showed.
+
+**Code:** [ChatService.cs](../src/SignalRPlayground.Application/ChatService.cs), [MessagesEndpoint.cs](../src/SignalRPlayground.Api/Endpoints/MessagesEndpoint.cs), and `joinAndCatchUp` in the page.
+
+Only room messages are saved. Private messages and game events are not.
 
 SignalR keeps the order of messages on one connection, but it does not promise delivery. Important data belongs in the database; the push only says "something changed".
 
-**Try:** stop the server, then start it again within about 15 seconds. The page reconnects and joins the room again.
+**Try:** stop the server, then start it again within about 15 seconds. The page reconnects and joins the room again. Then close the tab, let the other player write something, and log in again: the messages are there.
 
 *Stateful reconnect* (.NET 8 and later) keeps a small buffer so a very short break loses nothing. It does not survive a server restart, so you still need step 2.
 
@@ -173,17 +186,33 @@ Calls from **one** connection run one at a time by default. Calls from **differe
 
 ## 12. Security
 
-**This demo has no login. Anyone can use any name. Do not put it online as it is.**
+**How login works here:**
 
-In a real app:
+1. `POST /login` checks the name and password and returns a token. See [LoginEndpoint.cs](../src/SignalRPlayground.Api/Endpoints/LoginEndpoint.cs).
+2. Normal requests send it in a header: `Authorization: Bearer <token>`.
+3. A browser cannot add that header to a WebSocket. So the SignalR client has `accessTokenFactory`, which puts the token in the URL as `access_token`.
+4. The server accepts a token from the URL for `/hub` **only**. See [HubTokenSetup.cs](../src/SignalRPlayground.Api/HubTokenSetup.cs). Keep that URL out of your logs.
 
-- [ ] Put `[Authorize]` on the hub, and take the user from `Context.User`, never from a parameter.
-- [ ] Browsers cannot send an `Authorization` header on a WebSocket. The JS client uses `accessTokenFactory`, which puts the token in the URL as `access_token`. The server reads it in the JWT `OnMessageReceived` event, only for the hub path. Keep that URL out of your logs.
-- [ ] Login is checked when connecting. An open connection can outlive its token; `CloseOnAuthenticationExpiration` closes it.
-- [ ] Check rights in **every** method: may this user join this room?
-- [ ] Limit text length and message size, and limit how often a client may call.
-- [ ] CORS does not protect WebSockets. Check the `Origin`, as `AllowedOrigins` does in `Program.cs`.
-- [ ] Show user text with `textContent`, never `innerHTML`.
+This app uses ASP.NET Core's built-in bearer token. **With JWT it is the same idea:** use `AddJwtBearer`, and read the token in the same `OnMessageReceived` event.
+
+**What this app does:**
+
+- [x] `[Authorize]` on the hub. The name comes from the token, never from a parameter.
+- [x] Room permission is checked in **both** places: `JoinRoom` and `GET /rooms/{room}/messages`. Checking only one leaves a hole.
+- [x] Login is checked only when connecting. `CloseOnAuthenticationExpiration` closes the connection when the token ends (1 hour). Then log in again.
+- [x] Text length and message size are limited.
+- [x] CORS does not protect WebSockets, so `AllowedOrigins` in `Program.cs` checks the `Origin`.
+- [x] The page shows user text with `textContent`, never `innerHTML`.
+
+**Still missing. Do not put this app online without:**
+
+- [ ] Real accounts with hashed passwords, for example ASP.NET Core Identity. The demo users are in `appsettings.Development.json` with readable passwords.
+- [ ] A limit on how often a client may log in and call the hub.
+- [ ] HTTPS.
+
+Room permission is checked when joining. If you take away someone's right later, also remove their connections from the group.
+
+**Try:** log in as Omar and join `room1`. The server refuses.
 
 ## 13. More than one server
 
@@ -210,21 +239,22 @@ Groups and connections live in the memory of **one** server. With two servers, a
 | Trusting a name or room from the client | Take it from the login and the server's own state |
 | Using SignalR for everything | Use HTTP for loading and saving; use SignalR for "it changed" |
 | Pushing before the database save | Save first, then push |
+| Loading history before joining the group | Join first, then load, and skip duplicates |
 
 ## 15. Where the code lives (Clean Architecture)
 
 | Project | What is inside | It may use |
 |---|---|---|
 | `Domain` | The game rules: `Room`, `GuessResult` | Nothing |
-| `Application` | What the app can do (`GameService`, `AnnouncementService`) and the interfaces it needs | Domain |
-| `Infrastructure` | How data is stored: rooms and connections in memory | Application |
-| `Api` | SignalR, HTTP, the test page and the setup | Application, Infrastructure |
+| `Application` | What the app can do (`GameService`, `ChatService`, `AnnouncementService`) and the interfaces it needs | Domain |
+| `Infrastructure` | How data is stored: rooms in memory, messages in SQLite | Application |
+| `Api` | SignalR, HTTP, login, the test page and the setup | Application, Infrastructure |
 
 **The one rule:** inner layers never know the outer ones. `Domain` and `Application` have no SignalR in them.
 
 **Follow one guess:** `GameHub.Guess` > `GameService.Guess` > `InMemoryRoomStore.Guess` > `Room.Guess`, and then the hub tells the room.
 
-**What you gain:** to keep rooms in Redis, write a new `IRoomStore` and change one line in `Program.cs`. The hub and the rules stay the same.
+**What you gain:** to keep rooms in Redis, write a new `IRoomStore` and change one line in `InfrastructureSetup.cs`. The hub and the rules stay the same.
 
 **Keep the hub thin.** A hub is like a controller: it receives the call, asks a service, and chooses who gets the news.
 
