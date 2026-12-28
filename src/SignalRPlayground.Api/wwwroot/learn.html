@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Learn real time: WebSocket and SignalR</title>
+<style>
+  :root { color-scheme: light dark; --bg:#fff; --text:#1d2433; --soft:#5b6475; --line:#d5dae3; --box:#f4f6fa; --blue:#1f5fbf; --green:#1b7a45; --red:#b3342b; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14181f; --text:#e4e8ef; --soft:#a3adbd; --line:#39414e; --box:#1d232c; --blue:#7fb0ff; --green:#6fd29a; --red:#ff9188; } }
+  * { box-sizing: border-box; }
+  body { margin:0 auto; max-width:820px; padding:2rem 1rem 5rem; font:17px/1.65 system-ui,sans-serif; color:var(--text); background:var(--bg); }
+  h1 { line-height:1.2; } h2 { margin-top:3.2rem; padding-top:1rem; border-top:1px solid var(--line); line-height:1.3; } h3 { margin-top:1.8rem; }
+  a { color:var(--blue); }
+  code { font:.88em ui-monospace,Consolas,monospace; background:var(--box); padding:.1em .3em; border-radius:4px; }
+  pre { background:var(--box); border:1px solid var(--line); border-radius:6px; padding:.9rem; overflow-x:auto; line-height:1.5; } pre code { background:none; padding:0; }
+  .scroll { overflow-x:auto; } table { border-collapse:collapse; width:100%; } th,td { text-align:left; vertical-align:top; padding:.5rem .7rem; border-bottom:1px solid var(--line); }
+  .key { background:var(--box); border:1px solid var(--line); border-radius:6px; padding:.8rem 1rem; margin:1.2rem 0; }
+  svg { width:100%; min-width:620px; height:auto; display:block; } svg text { font:15px system-ui,sans-serif; fill:var(--text); } svg .s { fill:var(--soft); font-size:13px; } svg .m { text-anchor:middle; }
+  svg rect { fill:var(--box); stroke:var(--line); } svg .life { stroke:var(--line); stroke-dasharray:4 4; }
+  .b { stroke:var(--blue); stroke-width:2; marker-end:url(#ab); } .g { stroke:var(--green); stroke-width:2; marker-end:url(#ag); }
+  details { border:1px solid var(--line); border-radius:6px; padding:.6rem .9rem; margin:.6rem 0; } summary { cursor:pointer; font-weight:600; }
+  .soft { color:var(--soft); }
+</style>
+</head>
+<body>
+<svg style="position:absolute;width:0;min-width:0;height:0" aria-hidden="true"><defs>
+  <marker id="ab" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--blue)"/></marker>
+  <marker id="ag" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" fill="var(--green)"/></marker>
+</defs></svg>
+
+<h1>Learn real time: WebSocket and SignalR</h1>
+<p>Everything is explained with the small app in this project. Keep <a href="/" target="_blank">the app</a> open in two tabs, as Ali and as Sara, and try things while you read.</p>
+
+<nav aria-label="Contents"><ol>
+  <li><a href="#why">Why real time?</a></li><li><a href="#signalr">What SignalR adds</a></li><li><a href="#message">The journey of one message</a></li>
+  <li><a href="#people">Connection, user and group</a></li><li><a href="#who">Who gets the message?</a></li><li><a href="#hub">The hub and its rules</a></li>
+  <li><a href="#outside">Sending from a normal service</a></li><li><a href="#login">Login and permissions</a></li><li><a href="#break">When the connection breaks</a></li>
+  <li><a href="#many">Many players at once</a></li><li><a href="#layers">Where the code lives</a></li><li><a href="#build">Build your first feature</a></li>
+  <li><a href="#task">Plan your real task</a></li><li><a href="#problems">Problems and fixes</a></li><li><a href="#check">Check yourself</a></li>
+</ol></nav>
+
+<h2 id="why">1. Why real time?</h2>
+<p>Normal HTTP is like sending letters. The client asks, the server answers, and it is finished. The server can never write first.</p>
+<p>A WebSocket is like a phone call. The line stays open, and both sides can talk at any time.</p>
+<div class="scroll"><svg viewBox="0 0 720 250" role="img" aria-label="HTTP: the client must ask each time. WebSocket: one open line, both sides send.">
+  <text x="170" y="22" class="m">HTTP</text><text x="550" y="22" class="m">WebSocket</text>
+  <rect x="20" y="38" width="90" height="34" rx="5"/><text x="65" y="60" class="m">Client</text><rect x="230" y="38" width="90" height="34" rx="5"/><text x="275" y="60" class="m">Server</text>
+  <rect x="400" y="38" width="90" height="34" rx="5"/><text x="445" y="60" class="m">Client</text><rect x="610" y="38" width="90" height="34" rx="5"/><text x="655" y="60" class="m">Server</text>
+  <path class="life" d="M65 72V240M275 72V240M445 72V240M655 72V240"/>
+  <path class="b" d="M65 105H273"/><text x="170" y="98" class="s m">anything new?</text><path class="g" d="M275 135H67"/><text x="170" y="128" class="s m">no</text>
+  <path class="b" d="M65 175H273"/><text x="170" y="168" class="s m">anything new?</text><path class="g" d="M275 205H67"/><text x="170" y="198" class="s m">yes, one message</text>
+  <path class="b" d="M445 105H653"/><text x="550" y="98" class="s m">open the line (once)</text><path class="g" d="M655 140H447"/><text x="550" y="133" class="s m">new message!</text>
+  <path class="g" d="M655 172H447"/><text x="550" y="165" class="s m">another one!</text><path class="b" d="M445 207H653"/><text x="550" y="200" class="s m">my answer</text>
+</svg></div>
+<p><b>How the line opens:</b> the client sends a normal HTTP request that says "please upgrade to WebSocket". The server answers <code>101 Switching Protocols</code>, and the same connection stays open.</p>
+<div class="key"><b>Use it when</b> people must see a change at once: chat, live quiz, games, notifications.<br><b>Do not use it</b> for normal loading and saving. HTTP is simpler and better there.</div>
+
+<h2 id="signalr">2. What SignalR adds</h2>
+<p>A WebSocket only carries text or bytes. You would have to build everything else. SignalR gives it to you:</p>
+<div class="scroll"><table>
+  <tr><th>You need</th><th>SignalR gives you</th></tr>
+  <tr><td>"Call this method on the other side"</td><td>Method calls with parameters</td></tr>
+  <tr><td>Send to one room</td><td>Groups</td></tr><tr><td>Send to one person on all their devices</td><td>Users</td></tr>
+  <tr><td>Connect again after a problem</td><td>Automatic reconnect</td></tr><tr><td>Work where WebSocket is blocked</td><td>It switches to another way by itself (SSE, then long polling)</td></tr>
+</table></div>
+<p>The client needs a SignalR library too. A plain WebSocket client cannot simply talk to a hub.</p>
+
+<h2 id="message">3. The journey of one message</h2>
+<p>This is the most important part. Ali writes "hi" and presses <b>Send to room</b>.</p>
+<div class="scroll"><svg viewBox="0 0 720 330" role="img" aria-label="Ali calls SendMessage on the hub, the hub saves to the database, then pushes MessageReceived to Ali and Sara.">
+  <rect x="15" y="10" width="110" height="36" rx="5"/><text x="70" y="33" class="m">Ali's page</text><rect x="215" y="10" width="110" height="36" rx="5"/><text x="270" y="33" class="m">Hub</text>
+  <rect x="405" y="10" width="110" height="36" rx="5"/><text x="460" y="33" class="m">Database</text><rect x="595" y="10" width="110" height="36" rx="5"/><text x="650" y="33" class="m">Sara's page</text>
+  <path class="life" d="M70 46V320M270 46V320M460 46V320M650 46V320"/>
+  <path class="b" d="M70 90H268"/><text x="169" y="82" class="s m">1. SendMessage("hi")</text>
+  <text x="280" y="124" class="s">2. Which room? Text OK?</text>
+  <path class="b" d="M270 165H458"/><text x="364" y="157" class="s m">3. save</text><path class="g" d="M460 195H272"/><text x="364" y="187" class="s m">saved, Id = 42</text>
+  <path class="g" d="M270 240H648"/><text x="460" y="232" class="s m">4. MessageReceived</text><path class="g" d="M270 270H72"/><text x="169" y="262" class="s m">4. MessageReceived</text>
+  <text x="70" y="308" class="s m">shows "Ali: hi"</text><text x="650" y="308" class="s m">shows "Ali: hi"</text>
+</svg></div>
+<h3>The page calls the server</h3>
+<pre><code>await connection.invoke("SendMessage", "hi");</code></pre>
+<h3>The hub saves, then tells the room</h3>
+<pre><code>public async Task SendMessage(string text)
+{
+    var room = CurrentRoom();
+    var message = await chat.SaveAsync(room, PlayerName, text); // 1. save
+    await Clients.Group(room).MessageReceived(message);         // 2. then push
+}</code></pre>
+<h3>Every page in the room listens</h3>
+<pre><code>connection.on("MessageReceived", showMessage);</code></pre>
+<div class="key"><b>The whole idea in one line:</b> <code>invoke</code> on the client runs a method in the hub. <code>Clients...</code> in the hub runs an <code>on(...)</code> on the client.</div>
+<p><b>See it yourself:</b> press F12, open Network, click the <code>hub</code> line with status 101, then Messages. Send a message and read the traffic.</p>
+
+<h2 id="people">4. Connection, user and group</h2>
+<div class="scroll"><svg viewBox="0 0 720 235" role="img" aria-label="Ali has two connections and Sara has one. All three are in room1.">
+  <rect x="10" y="30" width="700" height="195" rx="8" style="fill:none"/><text x="25" y="22" class="s">Group: room1</text>
+  <rect x="35" y="50" width="400" height="155" rx="8"/><text x="235" y="78" class="m">User: Ali</text>
+  <rect x="55" y="100" width="170" height="80" rx="5" style="fill:var(--bg)"/><text x="140" y="135" class="m">Chrome tab</text><text x="140" y="158" class="s m">connection 1</text>
+  <rect x="245" y="100" width="170" height="80" rx="5" style="fill:var(--bg)"/><text x="330" y="135" class="m">Phone</text><text x="330" y="158" class="s m">connection 2</text>
+  <rect x="465" y="50" width="220" height="155" rx="8"/><text x="575" y="78" class="m">User: Sara</text>
+  <rect x="490" y="100" width="170" height="80" rx="5" style="fill:var(--bg)"/><text x="575" y="135" class="m">Chrome tab</text><text x="575" y="158" class="s m">connection 3</text>
+</svg></div>
+<ul>
+  <li><b>Connection</b>: one open line. One tab is one connection. After a reconnect it gets a <b>new</b> id.</li>
+  <li><b>User</b>: the person, taken from the login. One user can have many connections.</li>
+  <li><b>Group</b>: a name, like <code>room1</code>. <b>Connections</b> join a group, not users.</li>
+</ul>
+<p><b>Why does "online" show 4 when only Ali and Sara are there?</b> The app counts connections. Two people with two tabs each make 4.</p>
+
+<h2 id="who">5. Who gets the message?</h2>
+<div class="scroll"><table>
+  <tr><th>In the hub</th><th>Who gets it</th><th>Example</th></tr>
+  <tr><td><code>Clients.Caller</code></td><td>Only the one who called</td><td>"Here is the online count"</td></tr>
+  <tr><td><code>Clients.Group(room)</code></td><td>Everyone in the room, also the caller</td><td>A chat message</td></tr>
+  <tr><td><code>Clients.OthersInGroup(room)</code></td><td>The room, without the caller</td><td>"Sara joined"</td></tr>
+  <tr><td><code>Clients.User(name)</code></td><td>One person, on all their tabs</td><td>A private message</td></tr>
+  <tr><td><code>Clients.Client(id)</code></td><td>One connection</td><td>"Do you want a new round?"</td></tr>
+  <tr><td><code>Clients.All</code></td><td>Everyone connected</td><td>An announcement</td></tr>
+</table></div>
+<p>Always choose the <b>smallest</b> audience. It is faster, and nobody sees what they should not see.</p>
+
+<h2 id="hub">6. The hub and its rules</h2>
+<p>The hub is like a controller for real time. Open <code>GameHub.cs</code> and check these rules:</p>
+<ol>
+  <li><b>Never keep data in hub fields.</b> A new hub object is made for every call. Shared data goes in a singleton service or a database.</li>
+  <li><b>Every public method can be called by any logged-in client</b>, also from the browser console. Make helpers <code>private</code>.</li>
+  <li><b>Never trust the client.</b> Take the name from the login, and the room from the server's own memory.</li>
+  <li><b>Keep it thin.</b> The hub asks a service, then chooses who gets the news.</li>
+  <li><b>Always <code>await</code></b> when you send.</li>
+</ol>
+<h3>Four ways to talk</h3>
+<div class="scroll"><table>
+  <tr><th>Way</th><th>In this app</th></tr>
+  <tr><td>Client calls server and gets an answer</td><td><code>Guess</code> returns "Higher"</td></tr>
+  <tr><td>Server tells clients</td><td><code>GuessMade</code> goes to the room</td></tr>
+  <tr><td>Server asks one client and waits</td><td><code>NewRound</code> asks the other player Yes or No, for 10 seconds at most</td></tr>
+  <tr><td>Streaming: many values, one by one</td><td><code>Countdown</code>: 5, 4, 3...</td></tr>
+</table></div>
+<h3>Errors</h3>
+<p>For a problem the user can understand, throw a <code>HubException</code>. Its message reaches the client. Other errors are hidden in production, which is safer. An error does not close the connection, but a message over the size limit (32 KB here) does.</p>
+
+<h2 id="outside">7. Sending from a normal service</h2>
+<p>In real projects the news often starts outside the hub: an order is paid, a teacher starts a quiz, a job finishes. You cannot create a hub yourself, so you use <code>IHubContext</code>.</p>
+<p>This app hides it behind a small interface. The services do not know SignalR exists:</p>
+<pre><code>// Application: only an interface
+public interface IGameNotifier
+{
+    Task AnnounceAsync(string text);
+}
+
+// Api: the only place that knows SignalR
+public class SignalRGameNotifier(IHubContext&lt;GameHub, IGameClient&gt; hub) : IGameNotifier
+{
+    public Task AnnounceAsync(string text) =&gt; hub.Clients.All.Announced(text);
+}</code></pre>
+<div class="key"><b>Copy this into your real task:</b> HTTP request &rarr; check &rarr; save in the database &rarr; <b>then</b> call the notifier.</div>
+
+<h2 id="login">8. Login and permissions</h2>
+<ol>
+  <li>The page sends name and password to <code>POST /login</code> and gets a <b>token</b>.</li>
+  <li>Normal requests send the token in a header.</li>
+  <li>A browser cannot add that header to a WebSocket, so SignalR puts the token in the URL. The server accepts this for <code>/hub</code> only.</li>
+  <li><code>[Authorize]</code> on the hub refuses everyone without a valid token.</li>
+</ol>
+<pre><code>new signalR.HubConnectionBuilder()
+  .withUrl("/hub", { accessTokenFactory: () =&gt; token })</code></pre>
+<p><b>Login</b> says who you are. <b>Permission</b> says what you may do. Omar can log in, but he may not enter <code>room1</code>.</p>
+<div class="key"><b>A group is not security.</b> Check the permission before adding someone to it. Check again in the HTTP endpoint that loads old messages.</div>
+
+<h2 id="break">9. When the connection breaks</h2>
+<p>Phones lose signal and servers restart. This <b>will</b> happen, so plan for it.</p>
+<div class="scroll"><svg viewBox="0 0 720 150" role="img" aria-label="Connected, then connection lost while messages are missed, then reconnect, join the room, and load missed messages.">
+  <path d="M20 60H230M470 60H700" stroke="var(--green)" stroke-width="5"/><path d="M230 60H470" stroke="var(--red)" stroke-width="5" stroke-dasharray="8 7"/>
+  <text x="125" y="42" class="m">Connected</text><text x="350" y="42" class="m">Lost: messages 43, 44, 45</text><text x="585" y="42" class="m">Connected again</text>
+  <text x="125" y="88" class="s m">last message shown: 42</text><text x="350" y="88" class="s m">tries after 0, 2, 5 and 10 seconds</text>
+  <text x="585" y="88" class="s m">1. join the room again</text><text x="585" y="110" class="s m">2. GET messages after 42</text><text x="585" y="132" class="s m">3. skip what is already shown</text>
+</svg></div>
+<ul>
+  <li><b>SignalR does not keep messages for you.</b> If you were away, they are gone, unless you saved them.</li>
+  <li><b>You must join groups again.</b> The new connection is in no group.</li>
+  <li><b>Join first, then load.</b> The other way round, a message sent in between is lost.</li>
+  <li><b>"Left" can come late.</b> If the network just dies, the server waits up to 30 seconds before it knows.</li>
+</ul>
+
+<h2 id="many">10. Many players at once</h2>
+<p>Calls from different people run at the same moment. If two calls change the same list together, it can break. <code>InMemoryRoomStore</code> uses a <code>lock</code>: one at a time, and only for a very short moment.</p>
+<p><b>The server decides, always.</b> The secret number never goes to the page. In a quiz, never send the right answer together with the question. Anyone can read it with F12.</p>
+<p><b>More than one server?</b> Groups live in the memory of one server. With two servers you need Redis or Azure SignalR so they can talk. With one server you need nothing.</p>
+
+<h2 id="layers">11. Where the code lives</h2>
+<div class="scroll"><table>
+  <tr><th>Project</th><th>Job</th><th>Look at</th></tr>
+  <tr><td><b>Domain</b></td><td>The rules. Knows nothing else</td><td><code>Room.cs</code></td></tr>
+  <tr><td><b>Application</b></td><td>What the app can do, and the interfaces it needs</td><td><code>GameService.cs</code>, <code>ChatService.cs</code></td></tr>
+  <tr><td><b>Infrastructure</b></td><td>Storing data</td><td><code>DatabaseMessageStore.cs</code></td></tr>
+  <tr><td><b>Api</b></td><td>SignalR, HTTP, login, this page</td><td><code>GameHub.cs</code>, <code>Program.cs</code></td></tr>
+</table></div>
+<p>Rule: the inner projects never know the outer ones. There is no SignalR in Domain or Application.</p>
+
+<h2 id="build">12. Build your first feature: "Sara is typing..."</h2>
+<p>Every real-time feature needs the same three steps. Do it yourself first, then open the answers.</p>
+<details><summary>Step 1. What can the server tell the client? (IGameClient.cs)</summary><pre><code>Task PlayerTyping(string name);</code></pre></details>
+<details><summary>Step 2. What can the client call? (GameHub.cs)</summary><pre><code>public Task Typing() =&gt;
+    Clients.OthersInGroup(CurrentRoom()).PlayerTyping(PlayerName);</code></pre><p><code>OthersInGroup</code>, because Sara does not need to see that she is typing. Nothing is saved, because it is not important later.</p></details>
+<details><summary>Step 3. The page (index.html)</summary><p>Next to the other <code>connection.on(...)</code> lines:</p><pre><code>connection.on("PlayerTyping", name =&gt; log("in", `${name} is typing...`));</code></pre><p>At the end of the script. It sends at most once every 2 seconds, not for every letter:</p><pre><code>let lastTyping = 0;
+$("text").oninput = () =&gt; {
+  if (connection?.state !== "Connected" || Date.now() - lastTyping &lt; 2000) return;
+  lastTyping = Date.now();
+  connection.send("Typing"); // send, not invoke: we do not need an answer
+};</code></pre></details>
+
+<h2 id="task">13. Plan your real task</h2>
+<p>Answer these before you write code. The example is a live quiz.</p>
+<div class="scroll"><table>
+  <tr><th>Question</th><th>Example: live quiz</th></tr>
+  <tr><td>What happens?</td><td>The teacher shows a question</td></tr>
+  <tr><td>Who must know?</td><td>Everyone in this quiz: group <code>quiz-15</code></td></tr>
+  <tr><td>Who may join?</td><td>Only students of this class. Check it on the server</td></tr>
+  <tr><td>What do I send?</td><td>The question, <b>without</b> the right answer</td></tr>
+  <tr><td>What is saved first?</td><td>The current question and every answer</td></tr>
+  <tr><td>What after a reconnect?</td><td>Join again, then GET the current state of the quiz</td></tr>
+  <tr><td>What if it arrives twice?</td><td>Same question id: ignore it</td></tr>
+  <tr><td>How many servers?</td><td>One: nothing extra. More: Redis</td></tr>
+</table></div>
+
+<h2 id="problems">14. Problems and fixes</h2>
+<div class="scroll"><table>
+  <tr><th>You see</th><th>Reason and fix</th></tr>
+  <tr><td><code>DefineStaticWebAssets</code> failed, in Visual Studio</td><td>Visual Studio uses the .NET 11 SDK. Keep <code>global.json</code> in the main folder and restart Visual Studio</td></tr>
+  <tr><td>"Address already in use"</td><td>The app is already running on port 5080. Stop the other one</td></tr>
+  <tr><td>"Wrong name or password"</td><td>Names start with a capital letter. Passwords are in <code>appsettings.Development.json</code></td></tr>
+  <tr><td>401 on the hub</td><td>The token is missing or has ended. Log in again</td></tr>
+  <tr><td>"You may not use this room"</td><td>This user has no permission. Omar only has <code>room2</code></td></tr>
+  <tr><td>"Join a room first"</td><td>Call <code>JoinRoom</code> after connecting, and after every reconnect</td></tr>
+  <tr><td>No error, but nothing arrives</td><td>Are both in the same group? Is the name in <code>on("...")</code> the same as in <code>IGameClient</code>? Is it registered before <code>start()</code>?</td></tr>
+  <tr><td>403 on <code>/hub</code> from another website</td><td>Its address is not in <code>AllowedOrigins</code> in <code>Program.cs</code></td></tr>
+</table></div>
+
+<h2 id="check">15. Check yourself</h2>
+<p>Say your answer out loud, then open it.</p>
+<details><summary>Ali has two tabs and Sara has one. How many connections, and how many users?</summary><p>3 connections, 2 users.</p></details>
+<details><summary>Why save before you push?</summary><p>If the save fails after the push, people saw a message that does not exist. And someone who was offline could never load it.</p></details>
+<details><summary>Sara's internet was off for 5 seconds. What must her page do?</summary><p>Reconnect (automatic), join the room again, load the messages she missed, and skip any she already has.</p></details>
+<details><summary>Why must you not keep the score in a hub field?</summary><p>Every call gets a new hub object, so the score is lost.</p></details>
+<details><summary>A normal service must tell all clients something. What does it use?</summary><p>An interface like <code>IGameNotifier</code>. Behind it, <code>IHubContext</code> sends the message.</p></details>
+<details><summary>Is it safe to accept the player's name as a parameter in a hub method?</summary><p>No. Anyone can send any name. Take it from the login token.</p></details>
+<p>If you can answer all six, you are ready for your real task.</p>
+<p class="soft">For more detail and links to the code, read <code>docs/GUIDE.md</code>. This demo has fixed users with readable passwords and no limit on calls, so do not put it online as it is.</p>
+</body>
+</html>

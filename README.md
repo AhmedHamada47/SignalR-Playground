@@ -19,7 +19,7 @@ Open http://localhost:5080 in **two tabs** and log in as two different users.
 
 The demo passwords are in `src/SignalRPlayground.Api/appsettings.Development.json`. The database file `playground.db` is created on the first run; delete it to start fresh.
 
-**Learn:** read [docs/GUIDE.md](docs/GUIDE.md). It explains every concept and points to the code.
+**Learn:** start with the lesson at http://localhost:5080/learn.html while the app runs. Then use [docs/GUIDE.md](docs/GUIDE.md) for details and links to the code.
 
 ## Structure
 
